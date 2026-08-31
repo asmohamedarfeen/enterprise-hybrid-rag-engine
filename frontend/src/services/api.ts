@@ -3,27 +3,37 @@ import { Tenant, Document, DocumentChunk, ChatMessage, MetricRecord } from '../t
 const API_BASE = '/api/v1';
 
 export class ApiService {
-  private static token: string | null = null;
+  private static token: string | null = typeof window !== 'undefined' ? localStorage.getItem('rag_jwt_token') : null;
+  private static currentTenantId: string = 'tenant-acme-uuid-001';
+  private static currentRole: string = 'engineering';
 
   static setToken(token: string) {
     this.token = token;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('rag_jwt_token', token);
+    }
+  }
+
+  static setContext(tenantId: string, role: string) {
+    this.currentTenantId = tenantId;
+    this.currentRole = role;
   }
 
   private static getHeaders(tenantId?: string): HeadersInit {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'X-Tenant-Id': tenantId || this.currentTenantId,
+      'X-User-Role': this.currentRole,
     };
     if (this.token) {
       headers['Authorization'] = `Bearer ${this.token}`;
-    }
-    if (tenantId) {
-      headers['X-Tenant-Id'] = tenantId;
     }
     return headers;
   }
 
   static async login(email: string, role: string, tenantId: string): Promise<string> {
     try {
+      this.setContext(tenantId, role);
       const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -31,11 +41,14 @@ export class ApiService {
       });
       if (res.ok) {
         const data = await res.json();
-        this.token = data.access_token;
+        this.setToken(data.access_token);
         return data.access_token;
+      } else {
+        const err = await res.json().catch(() => ({}));
+        console.warn('Login response:', err);
       }
     } catch (e) {
-      console.warn('API login fallback:', e);
+      console.warn('API login network error:', e);
     }
     return '';
   }
@@ -60,7 +73,7 @@ export class ApiService {
       });
       if (res.ok) return await res.json();
     } catch (e) {
-      console.warn(e);
+      console.warn('Failed to fetch documents:', e);
     }
     return [];
   }
@@ -70,13 +83,26 @@ export class ApiService {
     formData.append('file', file);
     formData.append('allowed_roles', allowedRoles.join(','));
 
+    const headers: Record<string, string> = {
+      'X-Tenant-Id': tenantId || this.currentTenantId,
+      'X-User-Role': this.currentRole,
+    };
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
     const res = await fetch(`${API_BASE}/documents/upload`, {
       method: 'POST',
-      headers: {
-        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-      },
+      headers,
       body: formData,
     });
+
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      const message = errorData.detail || `Upload failed with HTTP status ${res.status}`;
+      throw new Error(message);
+    }
+
     return await res.json();
   }
 
@@ -105,6 +131,10 @@ export class ApiService {
         top_k: 5,
       }),
     });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || 'Query failed');
+    }
     return await res.json();
   }
 

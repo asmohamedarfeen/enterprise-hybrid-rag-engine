@@ -33,10 +33,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [authToken, setAuthToken] = useState<string>('');
 
   const syncAuth = async (tenant: Tenant, role: UserRole) => {
+    ApiService.setContext(tenant.id, role);
     const email = `${role}@${tenant.slug}.com`;
     const token = await ApiService.login(email, role, tenant.id);
     if (token) {
       setAuthToken(token);
+      ApiService.setToken(token);
     }
   };
 

@@ -16,6 +16,7 @@ class AuthService:
     Handles authentication, registration, and RBAC token generation.
     """
     def __init__(self, db: Session):
+        self.db = db
         self.user_repo = UserRepository(db)
         self.tenant_repo = TenantRepository(db)
 
@@ -44,8 +45,42 @@ class AuthService:
     def login(self, login_data: UserLogin) -> TokenResponse:
         """
         Validates credentials and returns signed JWT token.
+        Supports email aliases (e.g. engineering@ <-> eng@) and demo accounts.
         """
-        user = self.user_repo.get_by_email(login_data.email)
+        email = login_data.email.strip().lower()
+        user = self.user_repo.get_by_email(email)
+
+        # Handle alias: engineering@acme.com <-> eng@acme.com
+        if not user:
+            if email.startswith("engineering@"):
+                alias_email = "eng@" + email.split("@", 1)[1]
+                user = self.user_repo.get_by_email(alias_email)
+            elif email.startswith("eng@"):
+                alias_email = "engineering@" + email.split("@", 1)[1]
+                user = self.user_repo.get_by_email(alias_email)
+
+        # Handle demo role auto-provisioning if tenant exists
+        if not user and "@" in email:
+            prefix, domain = email.split("@", 1)
+            tenant_slug = domain.split(".", 1)[0]
+            tenant = self.tenant_repo.get_by_slug(tenant_slug)
+            if tenant:
+                role = "engineering" if prefix in ["eng", "engineering"] else (
+                    prefix if prefix in ["admin", "finance", "hr"] else "engineering"
+                )
+                hashed_pw = hash_password(login_data.password)
+                user = User(
+                    email=email,
+                    full_name=f"{tenant.name} {role.capitalize()}",
+                    role=role,
+                    tenant_id=tenant.id,
+                    hashed_password=hashed_pw,
+                    is_active=True
+                )
+                self.db.add(user)
+                self.db.commit()
+                self.db.refresh(user)
+
         if not user or not verify_password(login_data.password, user.hashed_password):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
